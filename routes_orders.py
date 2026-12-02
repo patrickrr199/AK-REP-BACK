@@ -1,17 +1,21 @@
 from typing import Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 
+from auth import get_current_user
 from db import get_connection
 
 router = APIRouter()
 
 
-# VULN: idor — `buyer_id` comes straight from the query string with nothing
-# tying it to the authenticated caller, so anyone can list anyone else's
-# order history by changing the id (same class as GET /orders/{id} below).
+# Requires authentication. Non-admin callers can only list their own orders;
+# admins may filter by any buyer or list all orders.
 @router.get("/orders")
-def list_orders(buyer_id: Optional[int] = None):
+def list_orders(buyer_id: Optional[int] = None, current_user: dict = Depends(get_current_user)):
+    if current_user.get("role") != "admin":
+        if buyer_id is not None and buyer_id != current_user["sub"]:
+            raise HTTPException(status_code=403, detail="Forbidden")
+        buyer_id = current_user["sub"]
     conn = get_connection()
     cur = conn.cursor()
     if buyer_id is not None:
@@ -49,9 +53,16 @@ def list_orders(buyer_id: Optional[int] = None):
 
 
 @router.post("/orders")
-async def create_order(request: Request):
+async def create_order(request: Request, current_user: dict = Depends(get_current_user)):
     body = await request.json()
     buyer_id = body.get("buyer_id")
+    if current_user.get("role") != "admin":
+        # Orders may only be created for the authenticated caller.
+        if buyer_id is not None and str(buyer_id) != str(current_user["sub"]):
+            raise HTTPException(status_code=403, detail="Forbidden")
+        buyer_id = current_user["sub"]
+    elif buyer_id is None:
+        buyer_id = current_user["sub"]
     product_id = body.get("product_id")
     quantity = body.get("quantity", 1)
 
@@ -68,10 +79,9 @@ async def create_order(request: Request):
     return {"id": order_id}
 
 
-# VULN: idor — returns any order by id; never checks that it belongs to the
-# authenticated caller, and there is no authentication check at all.
+# Requires authentication; only the order's buyer or an admin may read it.
 @router.get("/orders/{order_id}")
-def get_order(order_id: int):
+def get_order(order_id: int, current_user: dict = Depends(get_current_user)):
     conn = get_connection()
     cur = conn.cursor()
     cur.execute(
@@ -82,4 +92,6 @@ def get_order(order_id: int):
     conn.close()
     if not r:
         return {"error": "not found"}
+    if current_user.get("role") != "admin" and r[1] != current_user["sub"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
     return {"id": r[0], "buyer_id": r[1], "product_id": r[2], "quantity": r[3], "status": r[4], "created_at": str(r[5])}
