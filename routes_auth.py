@@ -15,8 +15,8 @@ async def register(request: Request):
     conn = get_connection()
     cur = conn.cursor()
     # VULN: sql-injection — user input concatenated directly into the query
-    query = f"INSERT INTO users (email, password, role) VALUES ('{email}', '{password}', 'customer') RETURNING id"
-    cur.execute(query)
+    query = "INSERT INTO users (email, password, role) VALUES (%s, %s, 'customer') RETURNING id"
+    cur.execute(query, (email, password))
     user_id = cur.fetchone()[0]
     conn.commit()
     cur.close()
